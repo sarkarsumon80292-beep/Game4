@@ -1,0 +1,227 @@
+<meta name='viewport' content='width=device-width, initial-scale=1'/><!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Hindustan Fighter - Ultra Smooth AI</title>
+    <style>
+        :root { --neon: #00f2ff; --pink: #ff0055; }
+        body { margin: 0; background: #010105; color: white; font-family: 'Segoe UI', sans-serif; overflow: hidden; touch-action: none; }
+        
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 100; pointer-events: none; }
+        .score { font-size: 26px; color: var(--neon); text-shadow: 0 0 10px var(--neon); font-family: monospace; }
+        #ai-label { color: #00ff00; font-weight: bold; display: none; text-shadow: 0 0 10px #00ff00; }
+
+        #scene { position: relative; width: 100vw; height: 100vh; perspective: 1000px; }
+        #player-3d {
+            position: absolute; width: 50px; height: 50px;
+            transform-style: preserve-3d; will-change: transform, left;
+            z-index: 50; transition: transform 0.1s;
+        }
+        .jet-body {
+            position: absolute; width: 18px; height: 55px; background: linear-gradient(#fff, #444);
+            left: 16px; border-radius: 50% 50% 10% 10%; transform: rotateX(15deg);
+            box-shadow: 0 0 20px var(--neon);
+        }
+        .jet-wings {
+            position: absolute; width: 68px; height: 22px; background: #222;
+            top: 25px; left: -9px; clip-path: polygon(15% 0, 85% 0, 100% 100%, 0 100%);
+            border-bottom: 3px solid var(--neon);
+        }
+
+        canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 10; }
+
+        .controls { position: absolute; bottom: 30px; width: 100%; display: flex; justify-content: space-around; align-items: center; z-index: 200; }
+        .btn {
+            width: 70px; height: 70px; background: rgba(0,0,0,0.6);
+            border: 2px solid var(--neon); border-radius: 50%;
+            display: flex; justify-content: center; align-items: center;
+            font-size: 28px; color: var(--neon); backdrop-filter: blur(5px);
+            user-select: none;
+        }
+        #autoBtn { width: 100px; height: 50px; border-radius: 10px; font-size: 16px; font-weight: bold; }
+        .active-ai { background: #00ff00 !important; color: #000 !important; border: none !important; box-shadow: 0 0 20px #00ff00; }
+
+        #overlay { position: fixed; inset: 0; background: #000; z-index: 1000; display: flex; flex-direction: column; justify-content: center; align-items: center; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <div id="overlay" onclick="start()">
+        <h1 style="color: var(--neon); letter-spacing: 5px;">HINDUSTAN FIGHTER</h1>
+        <p>TAP TO START WITH SOUND</p>
+    </div>
+
+    <div id="ui">
+        <div class="score">SCORE: <span id="sVal">0</span></div>
+        <div id="ai-label">AUTO-PILOT ACTIVE</div>
+    </div>
+
+    <div id="scene">
+        <div id="player-3d">
+            <div class="jet-wings"></div>
+            <div class="jet-body"></div>
+        </div>
+        <canvas id="gameCanvas"></canvas>
+    </div>
+
+    <div class="controls">
+        <div class="btn" id="lBtn">◀</div>
+        <div id="autoBtn" class="btn">AUTO</div>
+        <div class="btn" id="rBtn">▶</div>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const ship3d = document.getElementById('player-3d');
+const autoBtn = document.getElementById('autoBtn');
+const lBtn = document.getElementById('lBtn');
+const rBtn = document.getElementById('rBtn');
+
+let w, h, score = 0, active = false, auto = false;
+let moveL = false, moveR = false, lastF = 0;
+const bullets = [], enemies = [], stars = [];
+
+// --- SOUND ENGINE ---
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+function playSound(freq, type, duration, vol) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + duration);
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration);
+}
+
+function shootSound() { playSound(440, 'square', 0.1, 0.1); }
+function explosionSound() { playSound(150, 'sawtooth', 0.3, 0.2); }
+function gameOverSound() { playSound(100, 'sine', 1, 0.5); }
+
+// --- GAME LOGIC ---
+function start() {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    document.getElementById('overlay').style.display = 'none';
+    active = true;
+    spawnEn();
+}
+
+function resize() {
+    w = canvas.width = window.innerWidth;
+    h = canvas.height = window.innerHeight;
+    stars.length = 0;
+    for(let i=0; i<50; i++) stars.push({x:Math.random()*w, y:Math.random()*h, s:Math.random()*2});
+}
+window.addEventListener('resize', resize);
+resize();
+
+const p = { x: w/2, y: h - 150, speed: 10 };
+
+lBtn.onpointerdown = () => { if(!auto) moveL = true; };
+lBtn.onpointerup = () => moveL = false;
+rBtn.onpointerdown = () => { if(!auto) moveR = true; };
+rBtn.onpointerup = () => moveR = false;
+
+autoBtn.onclick = () => {
+    auto = !auto;
+    autoBtn.classList.toggle('active-ai');
+    document.getElementById('ai-label').style.display = auto ? 'block' : 'none';
+};
+
+function spawnEn() {
+    if(!active) return;
+    enemies.push({ x: Math.random()*(w-60)+30, y:-50, spd: 4 + (score/1000) });
+    setTimeout(spawnEn, Math.max(400, 1000 - score/10));
+}
+
+function update(t) {
+    if(!active) return;
+
+    if(auto) {
+        let closest = null;
+        let minDist = 1000;
+        for(let i=0; i<enemies.length; i++) {
+            let en = enemies[i];
+            if(en.y > -20 && en.y < p.y) {
+                let d = p.y - en.y;
+                if(d < minDist) { minDist = d; closest = en; }
+            }
+        }
+        if(closest) {
+            let diff = closest.x - p.x;
+            if(Math.abs(diff) > 4) {
+                p.x += (diff > 0 ? 1 : -1) * p.speed;
+                ship3d.style.transform = `rotateY(${diff > 0 ? 25 : -25}deg)`;
+            } else { ship3d.style.transform = 'rotateY(0)'; }
+        }
+    } else {
+        if(moveL && p.x > 30) { p.x -= p.speed; ship3d.style.transform = 'rotateY(-30deg)'; }
+        else if(moveR && p.x < w-30) { p.x += p.speed; ship3d.style.transform = 'rotateY(30deg)'; }
+        else ship3d.style.transform = 'rotateY(0)';
+    }
+
+    ship3d.style.left = (p.x - 25) + 'px';
+    ship3d.style.top = p.y + 'px';
+
+    if(t - lastF > 180) {
+        bullets.push({x:p.x, y:p.y});
+        shootSound(); // Goli ki awaaz
+        lastF = t;
+    }
+
+    for(let i = bullets.length - 1; i >= 0; i--) {
+        bullets[i].y -= 15;
+        if(bullets[i].y < -20) bullets.splice(i, 1);
+    }
+
+    for(let i = enemies.length - 1; i >= 0; i--) {
+        let en = enemies[i];
+        en.y += en.spd;
+
+        if(Math.abs(en.x - p.x) < 30 && Math.abs(en.y - p.y) < 30) {
+            active = false;
+            gameOverSound(); // Game over ki awaaz
+            setTimeout(() => {
+                alert("GAME OVER! SCORE: " + score);
+                location.reload();
+            }, 100);
+        }
+
+        for(let j = bullets.length - 1; j >= 0; j--) {
+            if(Math.abs(bullets[j].x - en.x) < 25 && Math.abs(bullets[j].y - en.y) < 25) {
+                explosionSound(); // Blast ki awaaz
+                enemies.splice(i, 1);
+                bullets.splice(j, 1);
+                score += 10;
+                document.getElementById('sVal').innerText = score;
+                break;
+            }
+        }
+        if(en && en.y > h + 50) enemies.splice(i, 1);
+    }
+
+    stars.forEach(s => { s.y += 5; if(s.y > h) s.y = 0; });
+}
+
+function draw() {
+    ctx.clearRect(0,0,w,h);
+    ctx.fillStyle = "white";
+    stars.forEach(s => ctx.fillRect(s.x, s.y, s.s, s.s));
+    ctx.strokeStyle = "#ff0055";
+    ctx.lineWidth = 2;
+    enemies.forEach(en => { ctx.strokeRect(en.x-15, en.y-15, 30, 30); });
+    ctx.fillStyle = "#00f2ff";
+    bullets.forEach(b => ctx.fillRect(b.x-2, b.y, 4, 15));
+    update(performance.now());
+    requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>
